@@ -9,6 +9,11 @@ pub struct ElevPwm {
     pub down: PwmPin<'static, MCPWM0<'static>, 1, true>,
 }
 
+// Map u8 0-255 to timer period 0-19999.
+fn scale(v: u8) -> u16 {
+    (v as u32 * 20000 / 255) as u16
+}
+
 pub fn signal_drive(up: u8, down: u8) {
     DRIVE_SIGNAL.signal((up, down));
 }
@@ -16,8 +21,8 @@ pub fn signal_drive(up: u8, down: u8) {
 pub async fn pwm_loop(mut pins: ElevPwm) {
     loop {
         let (up, down) = DRIVE_SIGNAL.wait().await;
-        pins.up.set_timestamp(up as u16);
-        pins.down.set_timestamp(down as u16);
+        pins.up.set_timestamp(scale(up));
+        pins.down.set_timestamp(scale(down));
         defmt::debug!("PWM up={} down={}", up, down);
     }
 }

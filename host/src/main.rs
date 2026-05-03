@@ -15,15 +15,18 @@ use crossterm::{
 const MAGIC: u8 = 0x45;
 const DEFAULT_PORT: u16 = 5600;
 const TICK_MS: u64 = 20;
-const RAMP_STEP: u8 = 8;
 // Without key-release support: treat key as released after this silence.
 const RELEASE_TIMEOUT_MS: u64 = 150;
 
 #[derive(Parser)]
 #[command(about = "Elevator controller — sends UDP to the ESP32")]
 struct Args {
-    /// ESP32 address, e.g. 192.168.1.42 or 192.168.1.42:5600
-    address: String,
+    /// Target address, e.g. 192.168.1.42 or 192.168.1.42:5600 (required without --broadcast)
+    address: Option<String>,
+
+    /// Broadcast to 255.255.255.255 instead of a specific host
+    #[arg(short, long)]
+    broadcast: bool,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -36,16 +39,22 @@ enum Direction {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
-    let addr = if args.address.contains(':') {
-        args.address
+
+    let port = args.address.as_deref().and_then(|a| {
+        a.rsplit_once(':').and_then(|(_, p)| p.parse::<u16>().ok())
+    }).unwrap_or(DEFAULT_PORT);
+
+    let addr: std::net::SocketAddr = if args.broadcast {
+        format!("255.255.255.255:{port}").parse()?
     } else {
-        format!("{}:{DEFAULT_PORT}", args.address)
+        let raw = args.address.ok_or("address required without --broadcast")?;
+        if raw.contains(':') { raw.parse()? } else { format!("{raw}:{DEFAULT_PORT}").parse()? }
     };
 
     let socket = UdpSocket::bind("0.0.0.0:0")?;
-    socket.connect(&addr)?;
+    socket.set_broadcast(args.broadcast)?;
 
-    println!("Elevator host → {addr}");
+    println!("Elevator host → {addr}{}", if args.broadcast { " (broadcast)" } else { "" });
     println!("↑/w/k = up   ↓/s/j = down   q/Esc = quit");
 
     enable_raw_mode()?;
@@ -58,7 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
 
-    let result = run(&socket, has_enh);
+    let result = run(&socket, addr, has_enh);
 
     // Always clean up terminal before propagating any error.
     if has_enh {
@@ -70,23 +79,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     result
 }
 
-fn run(socket: &UdpSocket, has_enh: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn run(socket: &UdpSocket, addr: std::net::SocketAddr, has_enh: bool) -> Result<(), Box<dyn std::error::Error>> {
     let mut direction = Direction::None;
-    let mut value: u8 = 0;
     let mut last_key_time: Option<Instant> = None;
     let mut tick = Instant::now();
 
     loop {
-        // Poll briefly so the tick fires at roughly TICK_MS even when idle.
         if event::poll(Duration::from_millis(5))? {
             if let Event::Key(key) = event::read()? {
                 let dir = match key.code {
-                    KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('k') => {
-                        Some(Direction::Up)
-                    }
-                    KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('j') => {
-                        Some(Direction::Down)
-                    }
+                    KeyCode::Up | KeyCode::Char('w') | KeyCode::Char('k') => Some(Direction::Up),
+                    KeyCode::Down | KeyCode::Char('s') | KeyCode::Char('j') => Some(Direction::Down),
                     KeyCode::Char('q') | KeyCode::Esc => break,
                     _ => None,
                 };
@@ -94,15 +97,11 @@ fn run(socket: &UdpSocket, has_enh: bool) -> Result<(), Box<dyn std::error::Erro
                 if let Some(d) = dir {
                     match key.kind {
                         KeyEventKind::Press | KeyEventKind::Repeat => {
-                            if direction != d {
-                                value = 0; // reset ramp on direction change
-                            }
                             direction = d;
                             last_key_time = Some(Instant::now());
                         }
                         KeyEventKind::Release => {
                             direction = Direction::None;
-                            value = 0;
                             last_key_time = None;
                         }
                     }
@@ -115,7 +114,6 @@ fn run(socket: &UdpSocket, has_enh: bool) -> Result<(), Box<dyn std::error::Erro
             if let Some(t) = last_key_time {
                 if t.elapsed() > Duration::from_millis(RELEASE_TIMEOUT_MS) {
                     direction = Direction::None;
-                    value = 0;
                     last_key_time = None;
                 }
             }
@@ -124,19 +122,13 @@ fn run(socket: &UdpSocket, has_enh: bool) -> Result<(), Box<dyn std::error::Erro
         if tick.elapsed() >= Duration::from_millis(TICK_MS) {
             tick = Instant::now();
 
-            if direction != Direction::None {
-                value = value.saturating_add(RAMP_STEP);
-            } else {
-                value = 0;
-            }
-
             let (up, down) = match direction {
                 Direction::None => (0u8, 0u8),
-                Direction::Up => (value, 0),
-                Direction::Down => (0, value),
+                Direction::Up => (u8::MAX, 0),
+                Direction::Down => (0, u8::MAX),
             };
 
-            socket.send(&[MAGIC, up, down])?;
+            socket.send_to(&[MAGIC, up, down], addr)?;
         }
     }
 

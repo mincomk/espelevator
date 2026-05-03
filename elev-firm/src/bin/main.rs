@@ -57,8 +57,10 @@ async fn main(spawner: Spawner) -> ! {
     mcpwm.operator0.set_timer(&mcpwm.timer0);
     mcpwm.operator1.set_timer(&mcpwm.timer0);
 
+    // Period 19999 @ 50 Hz matches esp-firm's proven config.
+    // Timestamps are scaled: u8 0-255 → u16 0-19999.
     let timer_clock_cfg = clock_cfg
-        .timer_clock_with_frequency(255, PwmWorkingMode::Increase, Rate::from_hz(3921))
+        .timer_clock_with_frequency(19999, PwmWorkingMode::Increase, Rate::from_hz(50))
         .unwrap();
     mcpwm.timer0.start(timer_clock_cfg);
 
