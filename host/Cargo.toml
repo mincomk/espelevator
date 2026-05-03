@@ -1,0 +1,8 @@
+[package]
+edition = "2024"
+name    = "elev-host"
+version = "0.1.0"
+
+[dependencies]
+clap      = { version = "4", features = ["derive"] }
+crossterm = "0.28"
